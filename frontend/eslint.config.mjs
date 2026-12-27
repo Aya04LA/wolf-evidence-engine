@@ -202,7 +202,7 @@ export default [
 // ----------------------------------------------------------------------
 
 /**
- * Track 1 layer boundaries (see IMPLEMENTATION.md §1). Dependencies point downward only:
+ * Track 1 layer boundaries (see docs/DESIGN.md). Dependencies point downward only:
  * UI → src/data adapter → API → approval/provenance/findings → merge → ingest → domain.
  * A violation is a lint error, so the architecture is enforced, not just documented.
  */

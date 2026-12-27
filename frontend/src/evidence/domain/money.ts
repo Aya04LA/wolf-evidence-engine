@@ -1,6 +1,6 @@
 /**
  * Money is held as integer cents. Parsing goes straight from the decimal string to cents, so
- * "8727.84" never passes through a binary float. Rounding happens only in `divRoundHalfEven`.
+ * "8727.84" never passes through a binary float. Rounding is always half to even.
  */
 
 const DECIMAL = /^(-)?(\d+)(?:\.(\d{1,2}))?$/;
@@ -26,6 +26,19 @@ export function divRoundHalfEven(numerator: number, denominator: number): number
   const twice = r * 2;
   const rounded = twice > d || (twice === d && q % 2 === 1) ? q + 1 : q;
   return sign * rounded;
+}
+
+/** value × numerator ÷ denominator, rounded once (half-even). BigInt, so the product stays exact. */
+export function scaleHalfEven(value: number, numerator: number, denominator: number): number {
+  if (denominator === 0) throw new RangeError('scaleHalfEven: division by zero');
+  const [zero, one, two] = [BigInt(0), BigInt(1), BigInt(2)];
+  const product = BigInt(value) * BigInt(numerator);
+  const n = product < zero ? -product : product;
+  const d = BigInt(Math.abs(denominator));
+  const q = n / d;
+  const twice = (n % d) * two;
+  const rounded = Number(twice > d || (twice === d && q % two === one) ? q + one : q);
+  return product < zero !== denominator < 0 ? -rounded : rounded;
 }
 
 /**

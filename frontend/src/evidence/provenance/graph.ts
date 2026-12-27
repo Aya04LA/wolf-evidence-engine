@@ -91,17 +91,6 @@ export function advance(
   return { history: next, changedKeys: changedKeys.sort() };
 }
 
-/** Reverse edges: record id → finding keys it currently feeds. */
-export function recordIndex(history: FindingHistory): Map<string, string[]> {
-  const idx = new Map<string, string[]>();
-  for (const [key, versions] of history) {
-    for (const c of versions.at(-1)!.contributing) {
-      idx.set(c.recordId, [...(idx.get(c.recordId) ?? []), key]);
-    }
-  }
-  return idx;
-}
-
 export interface VersionDiff {
   findingKey: string;
   from: ContentId | null;

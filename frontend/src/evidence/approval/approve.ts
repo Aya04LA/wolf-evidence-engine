@@ -12,7 +12,10 @@ export interface ApprovalInput {
   at: string;
 }
 
-const REVIEWER = /^[\p{L}\p{N} .'@_-]{2,80}$/u;
+/** Letters of any script with their combining marks, digits, and the punctuation names use. */
+const REVIEWER = /^[\p{L}\p{M}\p{N} .'’@_-]{2,80}$/u;
+
+export const isReviewer = (name: string): boolean => REVIEWER.test(name);
 
 /** Pure staleness check: an approval is stale when it pins a version that is no longer current. */
 export const isStale = (a: ApprovalRecord, current: FindingVersion | undefined): boolean =>
@@ -30,8 +33,8 @@ export const approvalStatus = (a: ApprovalRecord, h: FindingHistory): ApprovalSt
  */
 export function approve(input: ApprovalInput, history: FindingHistory): Outcome<ApprovalRecord> {
   const reviewer = input.reviewer.trim();
-  if (!REVIEWER.test(reviewer)) {
-    return { status: 'rejected', reason: 'malformed_input', detail: 'a reviewer name (2–80 characters) is required' };
+  if (!isReviewer(reviewer)) {
+    return { status: 'rejected', reason: 'malformed_input', detail: 'a reviewer name is required: 2–80 letters, digits, spaces or . \' - _ @' };
   }
   const current = currentVersion(history, input.findingKey);
   if (!current) {

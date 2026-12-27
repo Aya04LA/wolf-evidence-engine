@@ -25,6 +25,10 @@ const nextConfig: NextConfig = {
     BUILD_STATIC_EXPORT: JSON.stringify(isStaticExport),
   },
   poweredByHeader: false,
+  // The evidence engine is the point of this repository, so the root opens it.
+  async redirects() {
+    return [{ source: '/', destination: '/dashboard/evidenz/', permanent: false }];
+  },
   // Baseline hardening. A nonce-based script-src CSP is delivery work: the existing template
   // relies on inline styles/scripts, so this policy restricts framing, plugins, base URI and
   // form targets without touching script execution.

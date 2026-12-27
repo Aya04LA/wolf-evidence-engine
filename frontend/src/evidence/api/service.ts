@@ -18,9 +18,9 @@ import type {
 import { polish } from '../explain/polish';
 import { formatEUR } from '../domain/money';
 import { explainChange } from '../explain/narrate';
+import { diffVersions } from '../provenance/graph';
 import { approvalStatus } from '../approval/approve';
-import { dispatch, replayCommands } from '../store/workspace';
-import { diffVersions, currentVersion } from '../provenance/graph';
+import { dispatch, workspaceHash, replayCommands } from '../store/workspace';
 import { fixtureEvent, baselineLineage, loadLineageEvent } from '../ingest/load-event';
 import { readFixtureJson, referencePrices, loadReferenceData } from '../ingest/fixtures';
 
@@ -48,13 +48,16 @@ export class ServiceUnavailable extends Error {}
 
 /**
  * The in-memory log is bounded: without persistence or auth, an unbounded log is a memory
- * exhaustion vector, and replay cost grows with it. Reset the demo to continue.
+ * exhaustion vector, and replay cost grows with it. Only accepted decisions use up the limit.
+ * Refusals and duplicates change nothing: past their own limit they are answered but not stored,
+ * so nobody can lock the demo by sending requests that fail.
  */
+export const MAX_DECISIONS = 200;
 export const MAX_AUDIT_ENTRIES = 1000;
 export class CapacityExceeded extends Error {}
 
 function withCapacity(s: Session): Session {
-  if (s.ws.audit.length >= MAX_AUDIT_ENTRIES) throw new CapacityExceeded();
+  if (s.ws.corrections.length + s.ws.approvals.length >= MAX_DECISIONS) throw new CapacityExceeded();
   return s;
 }
 
@@ -79,6 +82,10 @@ function session(): Session {
   return g.__wolfEvidence;
 }
 
+/** Always allowed in development; a production server must opt in. */
+export const resetEnabled = (): boolean =>
+  process.env.NODE_ENV !== 'production' || process.env.WOLF_DEMO_RESET === '1';
+
 export function reset(): StateDto {
   g.__wolfEvidence = boot();
   return toState(session());
@@ -87,9 +94,20 @@ export function reset(): StateDto {
 const now = () => new Date().toISOString();
 
 function run(s: Session, cmd: Command): AuditDto {
-  s.ws = dispatch(s.ws, cmd, s.ctx);
-  s.commands.push(cmd);
-  return toAudit(s.ws.audit.at(-1)!);
+  const next = dispatch(s.ws, cmd, s.ctx);
+  const entry = next.audit.at(-1)!;
+  // Only accepted commands are replayed. A refusal belongs to the moment it was given: the same
+  // approval could be valid later.
+  if (entry.status === 'ok') s.commands.push(cmd);
+  if (entry.status === 'ok' || next.audit.length <= MAX_AUDIT_ENTRIES) s.ws = next;
+  return toAudit(entry);
+}
+
+/** Records a delivery that could not be turned into an event, so the buyer sees the refusal. */
+function refuse(s: Session, subject: string, status: AuditDto['status'], detail: string): AuditDto {
+  const entry: AuditEntry = { seq: s.ws.audit.length + 1, command: 'ingest', subject, status: status as AuditEntry['status'], detail, changedFindings: [] };
+  if (entry.seq <= MAX_AUDIT_ENTRIES) s.ws = { ...s.ws, audit: [...s.ws.audit, entry] };
+  return toAudit(entry);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -101,18 +119,14 @@ export function getState(): StateDto {
 
 /** Push-agent entry point: a lineage event arrives, the service builds and applies it. */
 export function ingest(input: IngestInput): { result: AuditDto; state: StateDto } {
-  const s = withCapacity(session());
+  const s = session();
   const entry = s.lineage.find((l) => l.id === input.lineageId);
   if (!entry) {
-    return { result: refusal('ingest', input.lineageId, 'rejected', `unknown_lineage: ${input.lineageId}`), state: toState(s) };
+    return { result: refuse(s, input.lineageId, 'rejected', `unknown_lineage: ${input.lineageId}`), state: toState(s) };
   }
-  const built = loadLineageEvent(entry, s.ctx.ref, s.ws.ledger.records, input.asMode ? { mode: input.asMode } : {});
+  const built = loadLineageEvent(entry, s.ctx.ref, s.ws.effective, input.asMode ? { mode: input.asMode } : {});
   if (built.status !== 'ok') {
-    // No event could be built, so there is nothing to replay. The refusal is still put in the
-    // audit trail so the buyer sees it.
-    const result = refusal('ingest', entry.id, built.status, `${built.reason}: ${built.detail}`);
-    s.ws = { ...s.ws, audit: [...s.ws.audit, { ...result, seq: s.ws.audit.length + 1 }] };
-    return { result: toAudit(s.ws.audit.at(-1)!), state: toState(s) };
+        return { result: refuse(s, entry.id, built.status, `${built.reason}: ${built.detail}`), state: toState(s) };
   }
   return { result: run(s, { type: 'ingest', event: built.value }), state: toState(s) };
 }
@@ -127,21 +141,21 @@ export function correctRecord(input: CorrectInput): { result: AuditDto; state: S
   return { result: run(s, { type: 'correct', input: { ...input, at: now() } }), state: toState(s) };
 }
 
-/** Proof of replay safety: rebuild from the command log, once and twice, and compare. */
+/**
+ * Proof of replay safety: rebuild from the accepted commands, once and twice, and compare the
+ * whole workspace (records, corrections, finding versions, approvals).
+ */
 export function replay(): ReplayDto {
   const s = session();
   const once = replayCommands(s.commands, s.ctx);
   const twice = replayCommands([...s.commands, ...s.commands], s.ctx);
-  const versionsOf = (ws: Workspace) => [...ws.history.keys()].sort().map((k) => currentVersion(ws.history, k)!.versionId);
+  const [live, a, b] = [s.ws, once, twice].map(workspaceHash);
   return {
     commands: s.commands.length,
-    liveStateHash: s.ws.ledger.stateHash,
-    replayedStateHash: once.ledger.stateHash,
-    replayedTwiceStateHash: twice.ledger.stateHash,
-    identical: once.ledger.stateHash === s.ws.ledger.stateHash && twice.ledger.stateHash === s.ws.ledger.stateHash,
-    findingVersionsIdentical:
-      JSON.stringify(versionsOf(once)) === JSON.stringify(versionsOf(s.ws)) &&
-      JSON.stringify(versionsOf(twice)) === JSON.stringify(versionsOf(s.ws)),
+    liveStateHash: live,
+    replayedStateHash: a,
+    replayedTwiceStateHash: b,
+    identical: a === live && b === live,
   };
 }
 
@@ -152,7 +166,7 @@ export async function findingDetail(key: string): Promise<FindingDetailDto | nul
   const current = versions.at(-1)!;
   const previous = versions.at(-2);
   const byId = new Map(s.ws.effective.map((r) => [r.id, r]));
-  const correctedIds = new Set(s.ws.corrections.map((c) => c.recordId));
+  const sourceById = new Map(s.ws.ledger.records.map((r) => [r.id, r]));
   const diff = diffVersions(previous, current);
   const supplierName = (id: string) => s.ctx.ref.suppliers.get(id)?.name ?? id;
   return {
@@ -162,7 +176,7 @@ export async function findingDetail(key: string): Promise<FindingDetailDto | nul
     records: current.contributing
       .map((c) => byId.get(c.recordId))
       .filter((r): r is CanonicalRecord => r !== undefined)
-      .map((r) => toRecord(r, correctedIds.has(r.id))),
+      .map((r) => toRecord(r, sourceById.get(r.id))),
     diff,
     approvals: s.ws.approvals.filter((a) => a.findingKey === key).map((a) => toApproval(a, s.ws)),
     explanation: await polish(explainChange(previous, current, diff, supplierName)),
@@ -171,10 +185,6 @@ export async function findingDetail(key: string): Promise<FindingDetailDto | nul
 
 // ---------------------------------------------------------------------------------------------
 // Projection to DTOs
-
-function refusal(command: AuditDto['command'], subject: string, status: AuditDto['status'], detail: string): AuditDto {
-  return { seq: 0, command, subject, status, detail, changedFindings: [] };
-}
 
 const toAudit = (e: AuditEntry): AuditDto => ({ ...e, changedFindings: [...e.changedFindings] });
 
@@ -205,7 +215,7 @@ function toVersion(v: FindingVersion, ctx: WorkspaceContext): VersionDto {
   };
 }
 
-const toRecord = (r: CanonicalRecord, corrected: boolean): RecordDto => ({
+const toRecord = (r: CanonicalRecord, source: CanonicalRecord | undefined): RecordDto => ({
   id: r.id,
   contentId: r.contentId,
   supplierId: r.supplierId,
@@ -221,7 +231,11 @@ const toRecord = (r: CanonicalRecord, corrected: boolean): RecordDto => ({
   invoiceRef: r.invoiceRef,
   source: r.source,
   origins: { ...r.origins } as Record<string, string>,
-  corrected,
+  corrected: source !== undefined && source.contentId !== r.contentId,
+  original:
+    source !== undefined && source.contentId !== r.contentId
+      ? { qty: source.qty, unitPriceEURCents: source.unitPriceEURCents, brand: source.brand }
+      : null,
 });
 
 function toState(s: Session): StateDto {
@@ -251,6 +265,7 @@ function toState(s: Session): StateDto {
         kind: facts.kind,
         market: facts.market,
         productCode: facts.kind === 'price_decision' ? facts.productCode : null,
+        productName: facts.kind === 'price_decision' ? (s.ctx.ref.products.get(facts.productCode)?.name ?? null) : null,
         status: value.status,
         reason: value.status === 'ok' ? null : value.reason,
         headline: headline(v, s.ctx),
@@ -263,8 +278,10 @@ function toState(s: Session): StateDto {
 
   return {
     mode: 'in-memory-demo',
-    stateHash: ws.ledger.stateHash,
+    stateHash: workspaceHash(ws),
     recordCount: ws.effective.length,
+    resettable: resetEnabled(),
+    suppliers: [...s.ctx.ref.suppliers.values()].map(({ id, name }) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
     lineage,
     findings,
     audit: ws.audit.map(toAudit),

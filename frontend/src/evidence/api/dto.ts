@@ -33,6 +33,7 @@ export interface FindingSummaryDto {
   kind: 'spend_total' | 'price_decision';
   market: string;
   productCode: string | null;
+  productName: string | null;
   status: FindingStatus;
   reason: string | null;
   headline: string;
@@ -55,10 +56,13 @@ export interface StateDto {
   mode: 'in-memory-demo';
   stateHash: string;
   recordCount: number;
+  /** Whether POST /reset is allowed on this server. */
+  resettable: boolean;
+  suppliers: { id: string; name: string }[];
   lineage: LineageDto[];
   findings: FindingSummaryDto[];
   audit: AuditDto[];
-  staleCorrections: { correctionId: string; detail: string }[];
+  staleCorrections: { correctionId: string; recordId: string; detail: string }[];
 }
 
 export interface SourceRefDto {
@@ -85,6 +89,8 @@ export interface RecordDto {
   source: SourceRefDto;
   origins: Record<string, string>;
   corrected: boolean;
+  /** The values in the source file, when a buyer has corrected them. */
+  original: { qty: number; unitPriceEURCents: number; brand: string } | null;
 }
 
 export interface CandidateDto {
@@ -159,7 +165,6 @@ export interface ReplayDto {
   replayedStateHash: string;
   replayedTwiceStateHash: string;
   identical: boolean;
-  findingVersionsIdentical: boolean;
 }
 
 export interface ErrorDto {

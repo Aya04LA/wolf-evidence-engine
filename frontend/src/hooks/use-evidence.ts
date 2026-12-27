@@ -13,7 +13,7 @@ const POLL_MS = 5000;
 
 export type EvidenceNotice =
   | { kind: 'result'; result: AuditDto }
-  | { kind: 'error'; message: string; issues: string[] };
+  | { kind: 'error'; message: string; issues: string[]; /** Raised by polling: cleared once polling works again. */ polled?: boolean };
 
 export type UseEvidenceReturn = {
   state: StateDto | null;
@@ -24,6 +24,8 @@ export type UseEvidenceReturn = {
   justChanged: ReadonlySet<string>;
   run: (command: () => Promise<CommandResultDto>) => Promise<CommandResultDto | null>;
   refresh: () => Promise<void>;
+  /** Shows a request that failed outside `run`. */
+  fail: (e: unknown) => void;
   setState: (s: StateDto) => void;
 };
 
@@ -34,11 +36,11 @@ export function useEvidence(): UseEvidenceReturn {
   const [justChanged, setJustChanged] = useState<ReadonlySet<string>>(new Set());
   const busy = useRef(false);
 
-  const fail = useCallback((e: unknown) => {
+  const fail = useCallback((e: unknown, polled = false) => {
     setNotice(
       e instanceof EvidenceApiError
-        ? { kind: 'error', message: e.message, issues: e.issues }
-        : { kind: 'error', message: 'The evidence service is unreachable.', issues: [] }
+        ? { kind: 'error', message: e.message, issues: e.issues, polled }
+        : { kind: 'error', message: 'The evidence service is unreachable.', issues: [], polled }
     );
   }, []);
 
@@ -46,8 +48,9 @@ export function useEvidence(): UseEvidenceReturn {
     if (busy.current) return;
     try {
       setState(await evidenceApi.state());
+      setNotice((n) => (n?.kind === 'error' && n.polled ? null : n));
     } catch (e) {
-      fail(e);
+      fail(e, true);
     } finally {
       setLoading(false);
     }
@@ -88,6 +91,7 @@ export function useEvidence(): UseEvidenceReturn {
     justChanged,
     run,
     refresh,
+    fail,
     setState,
   };
 }

@@ -9,8 +9,8 @@ import { computeFindings } from '../findings/compute';
 import { applyCorrections } from '../approval/corrections';
 import { isStale, approvalStatus } from '../approval/approve';
 import { dispatch, replayCommands } from '../store/workspace';
+import { diffVersions, currentVersion } from '../provenance/graph';
 import { readFixtureJson, referencePrices } from '../ingest/fixtures';
-import { recordIndex, diffVersions, currentVersion } from '../provenance/graph';
 import { fixtureEvent, baselineLineage, loadLineageEvent } from '../ingest/load-event';
 
 // ---------------------------------------------------------------------------------------------
@@ -119,8 +119,7 @@ describe('the demo: approve, late file, stale, review, correct, approve, replay'
     expect(d.removedRecords).toHaveLength(16);
     expect(d.addedRecords).toHaveLength(16);
     expect(d.unchangedRecords).toBe(8);
-    const idx = recordIndex(s2.history);
-    expect(idx.get('FR-LATEST-0001')).toEqual(['FR:WLF-1008:price-decision', 'FR:spend-total']);
+    expect(now.contributing.some((c) => c.recordId === 'FR-LATEST-0001')).toBe(true);
     const row = s2.effective.find((r) => r.id === 'FR-LATEST-0001')!;
     expect(row.source).toMatchObject({ file: 'input-sheets/FR-v2--Sheet1.csv', row: 2 });
   });

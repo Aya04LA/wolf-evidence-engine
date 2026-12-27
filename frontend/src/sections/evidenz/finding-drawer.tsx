@@ -1,3 +1,4 @@
+import type { SupplierNames } from './plain';
 import type { RecordDto, VersionDto, FindingDetailDto } from 'src/data/evidence';
 
 import { varAlpha } from 'minimal-shared/utils';
@@ -24,6 +25,7 @@ import { eur } from 'src/data/evidence';
 import { Label } from 'src/components/label';
 import { Iconify } from 'src/components/iconify';
 
+import { plain, whyNot, headlineText } from './plain';
 import { shortId, VersionTag, OriginLabel, ApprovalLabel, FindingStatusLabel } from './labels';
 
 // ----------------------------------------------------------------------
@@ -37,12 +39,15 @@ type Props = {
   onClose: () => void;
   onApprove: (detail: FindingDetailDto) => void;
   onCorrect: (record: RecordDto) => void;
+  names: SupplierNames;
+  /** Outcome of the last command, shown here because the panel covers the page. */
+  notice: React.ReactNode;
 };
 
 const ref = (s: { file: string; sheet?: string; row: number }) =>
   `${s.file.replace('input-sheets/', '')}${s.sheet ? ` [${s.sheet}]` : ''} · row ${s.row}`;
 
-export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, onApprove, onCorrect }: Props) {
+export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, onApprove, onCorrect, names, notice }: Props) {
   const current = detail?.current;
   const approvable = current?.status === 'ok';
   const hasCurrentApproval = detail?.approvals.some((a) => a.status === 'current');
@@ -70,12 +75,13 @@ export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, 
       )}
       {detail && current && (
         <Stack spacing={3} sx={{ p: 3 }}>
+          {notice}
           <Stack direction="row" alignItems="flex-start" spacing={2}>
             <Box sx={{ flexGrow: 1 }}>
               <Typography variant="overline" color="text.secondary">
                 {detail.key}
               </Typography>
-              <Typography variant="h5">{current.headline}</Typography>
+              <Typography variant="h5" component="h2">{headlineText(current)}</Typography>
               <Stack direction="row" spacing={1} sx={{ mt: 1 }} flexWrap="wrap">
                 <FindingStatusLabel status={current.status} />
                 <VersionTag id={current.versionId} count={detail.versions.length} />
@@ -89,8 +95,8 @@ export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, 
 
           {current.status !== 'ok' && (
             <Alert severity={current.status === 'abstain' ? 'warning' : 'error'}>
-              <Typography variant="subtitle2">Why no recommendation: {current.reason}</Typography>
-              <Typography variant="body2">{current.detail}</Typography>
+              <Typography variant="subtitle2">Why there is no recommendation</Typography>
+              <Typography variant="body2">{whyNot(current, names)}</Typography>
               {current.evidence.length > 0 && (
                 <Typography variant="caption" component="div" sx={{ mt: 1 }}>
                   Evidence: {current.evidence.map(ref).join('; ')}
@@ -115,7 +121,7 @@ export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, 
                 </Label>
               </Tooltip>
             </Stack>
-            <Typography variant="body2">{detail.explanation.text}</Typography>
+            <Typography variant="body2">{plain(detail.explanation.text, names)}</Typography>
           </Box>
 
           <Stack direction="row" spacing={2} alignItems="center">
@@ -123,7 +129,7 @@ export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, 
               title={
                 approvable
                   ? `Pins version ${shortId(current.versionId)}`
-                  : 'Nothing to approve: the finding abstains or conflicts. Correct a record first.'
+                  : 'Nothing to approve: there is no recommendation yet. Correct a record first.'
               }
             >
               <span>
@@ -142,7 +148,7 @@ export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, 
             </Typography>
           </Stack>
 
-          <Facts version={current} />
+          <Facts version={current} names={names} />
 
           <Section title="What changed since the previous version">
             {detail.diff.from === null ? (
@@ -167,12 +173,12 @@ export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, 
           <Section title="Version history (newest first)">
             <Stack spacing={1}>
               {[...detail.versions].reverse().map((v, i) => (
-                <Stack key={v.versionId} direction="row" spacing={1.5} alignItems="center">
+                <Stack key={v.producedAt} direction="row" spacing={1.5} alignItems="center">
                   <VersionTag id={v.versionId} count={detail.versions.length - i} />
                   <Typography variant="body2" sx={{ flexGrow: 1 }}>
-                    {v.headline}
+                    {headlineText(v)}
                   </Typography>
-                  {i === 0 ? <Label color="primary">current</Label> : <Label variant="outlined">superseded</Label>}
+                  {i === 0 ? <Label color="primary">current</Label> : <Label variant="outlined">older</Label>}
                   <Typography variant="caption" color="text.secondary">
                     audit #{v.producedAt}
                   </Typography>
@@ -209,10 +215,17 @@ export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, 
                       </TableCell>
                       <TableCell>
                         {r.brand}
+                        <Was now={r.brand} before={r.original?.brand} />
                         <OriginLabel origin={r.origins.supplierId} />
                       </TableCell>
-                      <TableCell align="right">{r.qty}</TableCell>
-                      <TableCell align="right">{eur(r.unitPriceEURCents)}</TableCell>
+                      <TableCell align="right">
+                        {r.qty}
+                        <Was now={r.qty} before={r.original?.qty} />
+                      </TableCell>
+                      <TableCell align="right">
+                        {eur(r.unitPriceEURCents)}
+                        <Was now={eur(r.unitPriceEURCents)} before={r.original ? eur(r.original.unitPriceEURCents) : undefined} />
+                      </TableCell>
                       <TableCell align="right">{eur(r.valueEURCents)}</TableCell>
                       <TableCell>
                         <Typography variant="caption">{ref(r.source)}</Typography>
@@ -235,8 +248,8 @@ export function FindingDrawer({ open, detail, loading, error, onRetry, onClose, 
                 {detail.approvals.map((a) => (
                   <Stack key={a.id} direction="row" spacing={1.5} alignItems="center">
                     {a.status === 'current' ? <Label color="success">current</Label> : <Label color="error">stale</Label>}
-                    <Typography variant="body2">
-                      {a.reviewer} approved v·{shortId(a.versionId)} at {a.at}
+                    <Typography variant="body2" sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+                      {a.reviewer} approved version {shortId(a.versionId)} on {new Date(a.at).toLocaleString('en-GB')}
                       {a.note ? ` — “${a.note}”` : ''}
                     </Typography>
                   </Stack>
@@ -264,6 +277,16 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+/** The value in the source file, shown under a corrected one. */
+function Was({ now, before }: { now: string | number; before: string | number | undefined }) {
+  if (before === undefined || before === now) return null;
+  return (
+    <Typography variant="caption" component="div" color="text.secondary">
+      file: {before}
+    </Typography>
+  );
+}
+
 function IdList({ label, ids }: { label: string; ids: string[] }) {
   if (ids.length === 0) return null;
   return (
@@ -275,7 +298,7 @@ function IdList({ label, ids }: { label: string; ids: string[] }) {
 
 const EXPLANATION_SOURCE: Record<FindingDetailDto['explanation']['source'], { text: string; tip: string }> = {
   template: { text: 'generated from computed facts', tip: 'Written by code from the version diff. No model involved.' },
-  model: { text: 'reworded by model · numbers verified', tip: 'A model rephrased the computed sentence; every number was checked against it.' },
+  model: { text: 'reworded by a model', tip: 'A model rephrased the computed sentence. Every number in it also appears in the original, but the wording itself is not checked.' },
   model_rejected: { text: 'model output rejected', tip: 'The model introduced a number that is not in the computed facts, so the computed sentence is shown.' },
   model_unavailable: { text: 'model unavailable', tip: 'The configured model did not answer; the computed sentence is shown.' },
 };
@@ -286,7 +309,7 @@ const CANDIDATE = {
   too_few_lines: { color: 'default', text: 'too few lines' },
 } as const;
 
-function Facts({ version }: { version: VersionDto }) {
+function Facts({ version, names }: { version: VersionDto; names: SupplierNames }) {
   const f = version.facts;
   if (f.kind === 'spend_total') {
     return (
@@ -315,7 +338,7 @@ function Facts({ version }: { version: VersionDto }) {
     );
   }
   return (
-    <Section title="Supplier candidates">
+    <Section title="Suppliers compared">
       <Table size="small">
         <TableHead>
           <TableRow>
@@ -329,7 +352,7 @@ function Facts({ version }: { version: VersionDto }) {
         <TableBody>
           {f.candidates.map((c) => (
             <TableRow key={c.supplierId}>
-              <TableCell>{c.supplierId}</TableCell>
+              <TableCell>{names.get(c.supplierId) ?? c.supplierId}</TableCell>
               <TableCell align="right">{c.invoiceLines}</TableCell>
               <TableCell align="right">{eur(c.avgUnitPriceEURCents)}</TableCell>
               <TableCell align="right">

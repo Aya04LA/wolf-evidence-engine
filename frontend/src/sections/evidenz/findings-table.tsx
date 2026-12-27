@@ -1,3 +1,4 @@
+import type { StackProps } from '@mui/material/Stack';
 import type { FindingSummaryDto } from 'src/data/evidence';
 
 import { useMemo, useState } from 'react';
@@ -5,8 +6,9 @@ import { varAlpha } from 'minimal-shared/utils';
 
 import Tab from '@mui/material/Tab';
 import Tabs from '@mui/material/Tabs';
+import Link from '@mui/material/Link';
 import Table from '@mui/material/Table';
-import Button from '@mui/material/Button';
+import Stack from '@mui/material/Stack';
 import TableRow from '@mui/material/TableRow';
 import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
@@ -14,8 +16,7 @@ import TableHead from '@mui/material/TableHead';
 import Typography from '@mui/material/Typography';
 import TableContainer from '@mui/material/TableContainer';
 
-import { Iconify } from 'src/components/iconify';
-
+import { reasonText, findingTitle } from './plain';
 import { VersionTag, ApprovalLabel, FindingStatusLabel } from './labels';
 
 // ----------------------------------------------------------------------
@@ -26,8 +27,20 @@ type Props = {
   onOpen: (key: string) => void;
 };
 
-const title = (f: FindingSummaryDto) =>
-  f.kind === 'spend_total' ? `${f.market} · net spend` : `${f.market} · ${f.productCode} · supplier decision`;
+/** On a phone the approval moves under the result, so no column is cut off. */
+const wideOnly = { display: { xs: 'none', sm: 'table-cell' } };
+
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+function Decision({ finding: f, sx }: { finding: FindingSummaryDto; sx?: StackProps['sx'] }) {
+  return (
+    <Stack spacing={0.5} alignItems="flex-start" sx={sx}>
+      {f.status !== 'ok' && <FindingStatusLabel status={f.status} />}
+      {(f.status === 'ok' || f.approvals.length > 0) && <ApprovalLabel approvals={f.approvals} />}
+      <VersionTag id={f.versionId} count={f.versionCount} />
+    </Stack>
+  );
+}
 
 export function FindingsTable({ findings, justChanged, onOpen }: Props) {
   const markets = useMemo(() => [...new Set(findings.map((f) => f.market))].sort(), [findings]);
@@ -50,15 +63,12 @@ export function FindingsTable({ findings, justChanged, onOpen }: Props) {
         ))}
       </Tabs>
       <TableContainer sx={{ overflowX: 'auto' }}>
-        <Table size="small" sx={{ minWidth: 820 }}>
+        <Table size="small">
           <TableHead>
             <TableRow>
               <TableCell>Finding</TableCell>
               <TableCell>Current result</TableCell>
-              <TableCell>State</TableCell>
-              <TableCell>Version</TableCell>
-              <TableCell>Approval</TableCell>
-              <TableCell align="right" />
+              <TableCell sx={wideOnly}>Approval</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
@@ -73,29 +83,36 @@ export function FindingsTable({ findings, justChanged, onOpen }: Props) {
                 }
               >
                 <TableCell>
-                  <Typography variant="subtitle2">{title(f)}</Typography>
+                  <Link
+                    component="button"
+                    type="button"
+                    variant="subtitle2"
+                    color="inherit"
+                    underline="always"
+                    sx={{ textAlign: 'left' }}
+                    onClick={() => onOpen(f.key)}
+                  >
+                    {findingTitle(f)}
+                  </Link>
+                  {f.productCode && (
+                    <Typography variant="caption" component="div" color="text.secondary">
+                      {f.productCode} · which supplier?
+                    </Typography>
+                  )}
                   {justChanged.has(f.key) && (
-                    <Typography variant="caption" color="warning.main">
-                      Changed by the last command
+                    <Typography variant="caption" component="div" color="warning.main">
+                      Just changed
                     </Typography>
                   )}
                 </TableCell>
                 <TableCell>
-                  <Typography variant="body2">{f.headline}</Typography>
+                  <Typography variant="body2">
+                    {f.status === 'ok' ? f.headline : sentence(reasonText(f.reason))}
+                  </Typography>
+                  <Decision finding={f} sx={{ mt: 1, display: { sm: 'none' } }} />
                 </TableCell>
-                <TableCell>
-                  <FindingStatusLabel status={f.status} />
-                </TableCell>
-                <TableCell>
-                  <VersionTag id={f.versionId} count={f.versionCount} />
-                </TableCell>
-                <TableCell>
-                  <ApprovalLabel approvals={f.approvals} />
-                </TableCell>
-                <TableCell align="right">
-                  <Button size="small" startIcon={<Iconify icon="solar:eye-bold" />} onClick={() => onOpen(f.key)}>
-                    Evidence
-                  </Button>
+                <TableCell sx={wideOnly}>
+                  <Decision finding={f} />
                 </TableCell>
               </TableRow>
             ))}

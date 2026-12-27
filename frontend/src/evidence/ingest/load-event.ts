@@ -9,9 +9,10 @@ import { parseIt } from './parse-it';
 import { parseXk } from './parse-xk';
 import { sealRecord } from './record';
 import { contentId } from '../domain/hash';
+import { NO_VERSION } from '../domain/types';
 import { parseCents } from '../domain/money';
-import { supplierFromPrevious } from './common';
 import { fixturePath, readFixtureText } from './fixtures';
+import { malformed, supplierFromPrevious } from './common';
 
 /**
  * Builds SourceEvents. The event id hashes the lineage identity plus the sorted record content
@@ -139,7 +140,7 @@ export function baselineLineage(market: string): LineageEntry {
     id: `BASELINE-${market}-v1`,
     market,
     mode: 'replace_market',
-    previous: '(none)',
+    previous: NO_VERSION,
     incoming: `${market}-v1`,
     effectiveDate: '2026-08-31',
     scopeSupplierId: null,
@@ -162,7 +163,12 @@ function readSheet(key: FixtureKey): Outcome<{ file: string; matrix: string[][] 
       evidence: [{ file, row: 0, columns: [] }],
     };
   }
-  return { status: 'ok', value: { file, matrix: parseCsv(text) } };
+  try {
+    return { status: 'ok', value: { file, matrix: parseCsv(text) } };
+  } catch (e) {
+    if (e instanceof SyntaxError) return malformed(`${file}: a quoted field is never closed; the file looks cut off`);
+    throw e;
+  }
 }
 
 const needScope = (lineage: LineageEntry): Refusal | null =>
@@ -233,6 +239,14 @@ export function loadLineageEvent(
 ): Outcome<SourceEvent> {
   const parsed = parseLineage(lineage, ref, previous);
   if (parsed.status !== 'ok') return parsed;
+  const got = parsed.value.records.length;
+  if (got === 0 || (lineage.incomingRows !== undefined && got !== lineage.incomingRows)) {
+    return {
+      status: 'rejected',
+      reason: 'incomplete_delivery',
+      detail: `${lineage.incoming} has ${got} row${got === 1 ? '' : 's'}, but ${lineage.incomingRows ?? 'at least 1'} were announced`,
+    };
+  }
   return { status: 'ok', value: sealEvent(lineage, parsed.value.records, parsed.value.checks, overrides) };
 }
 

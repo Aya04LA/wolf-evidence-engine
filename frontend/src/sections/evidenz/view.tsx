@@ -1,8 +1,8 @@
 'use client';
 
-import type { AuditDto, RecordDto, ReplayDto, LineageDto, FindingDetailDto } from 'src/data/evidence';
+import type { RecordDto, ReplayDto, LineageDto, FindingDetailDto } from 'src/data/evidence';
 
-import { useState, useCallback } from 'react';
+import { useRef, useMemo, useState, useCallback } from 'react';
 
 import Box from '@mui/material/Box';
 import Card from '@mui/material/Card';
@@ -10,23 +10,27 @@ import Grid from '@mui/material/Grid';
 import Alert from '@mui/material/Alert';
 import Stack from '@mui/material/Stack';
 import Button from '@mui/material/Button';
+import Tooltip from '@mui/material/Tooltip';
 import CardHeader from '@mui/material/CardHeader';
 import Typography from '@mui/material/Typography';
 import LinearProgress from '@mui/material/LinearProgress';
 
 import { useEvidence } from 'src/hooks/use-evidence';
 
+import { evidenceApi } from 'src/data/evidence';
 import { DashboardContent } from 'src/layouts/dashboard';
-import { evidenceApi, EvidenceApiError } from 'src/data/evidence';
 
 import { Label } from 'src/components/label';
 import { Iconify } from 'src/components/iconify';
 
-import { shortId } from './labels';
+import { CommandNotice } from './notice';
+import { NextSteps } from './next-steps';
 import { EventQueue } from './event-queue';
+import { shortId, needsReview } from './labels';
 import { FindingDrawer } from './finding-drawer';
 import { FindingsTable } from './findings-table';
 import { ApproveDialog, CorrectDialog } from './decision-dialogs';
+import { plain, refusal, findingTitle, headlineText, supplierNames } from './plain';
 
 // ----------------------------------------------------------------------
 
@@ -36,17 +40,26 @@ const ruleSx = { mx: 3, mt: 2, mb: 2, height: 3, flexShrink: 0, bgcolor: 'primar
 const AUDIT_COLOR = { ok: 'success', duplicate: 'info', abstain: 'warning', conflict: 'error', rejected: 'error' } as const;
 
 export function EvidenzView() {
-  const { state, loading, notice, clearNotice, justChanged, run, setState } = useEvidence();
+  const { state, loading, notice, clearNotice, justChanged, run, fail, setState } = useEvidence();
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [detail, setDetail] = useState<FindingDetailDto | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [approving, setApproving] = useState<FindingDetailDto | null>(null);
   const [correcting, setCorrecting] = useState<RecordDto | null>(null);
   const [reviewer, setReviewer] = useState('');
   const [replayResult, setReplayResult] = useState<ReplayDto | null>(null);
   const [busy, setBusy] = useState(false);
+  const outcome = useRef<HTMLDivElement>(null);
 
-  const [detailError, setDetailError] = useState<string | null>(null);
+  const names = useMemo(() => supplierNames(state), [state]);
+
+  /** Brings the outcome into view: the buttons that cause it are often far below it. */
+  const showOutcome = () =>
+    requestAnimationFrame(() => {
+      outcome.current?.focus({ preventScroll: true });
+      outcome.current?.scrollIntoView({ block: 'center' });
+    });
 
   const loadDetail = useCallback(async (key: string) => {
     setDetailLoading(true);
@@ -62,61 +75,87 @@ export function EvidenzView() {
   }, []);
 
   const open = (key: string) => {
+    clearNotice();
     setOpenKey(key);
     loadDetail(key);
   };
 
-  /** Runs a command, then refreshes the open evidence panel so it never shows a stale version. */
-  const command = async (fn: Parameters<typeof run>[0]) => {
+  const deliver = async (lineageId: string, asMode?: LineageDto['mode']) => {
+    setReplayResult(null);
     setBusy(true);
-    await run(fn);
-    if (openKey) await loadDetail(openKey);
+    await run(() => evidenceApi.ingest(lineageId, asMode));
     setBusy(false);
+    showOutcome();
   };
 
-  const deliver = (lineageId: string, asMode?: LineageDto['mode']) => {
-    setReplayResult(null);
-    command(() => evidenceApi.ingest(lineageId, asMode));
+  /**
+   * Sends a decision, then reloads the open evidence panel so it never shows an old version.
+   * Returns why it was not accepted, so the dialog can stay open with what was typed.
+   */
+  const decide = async (fn: Parameters<typeof run>[0]): Promise<string | null> => {
+    setBusy(true);
+    const out = await run(fn);
+    if (openKey) await loadDetail(openKey);
+    setBusy(false);
+    if (out && (out.result.status === 'ok' || out.result.status === 'duplicate')) return null;
+    clearNotice();
+    if (!out) return 'The request failed and nothing was recorded. Please try again.';
+    const why = refusal(out.result.detail, supplierNames(out.state));
+    return `${why.title}. ${why.detail}`;
   };
 
   const proveReplay = async () => {
     setBusy(true);
+    clearNotice();
+    setReplayResult(null);
     try {
       setReplayResult(await evidenceApi.replay());
+    } catch (e) {
+      fail(e);
     } finally {
       setBusy(false);
+      showOutcome();
     }
   };
 
   const reset = async () => {
     setBusy(true);
+    setReplayResult(null);
     try {
       setState(await evidenceApi.reset());
-      setReplayResult(null);
       clearNotice();
-      setOpenKey(null);
-      setDetail(null);
     } catch (e) {
-      if (e instanceof EvidenceApiError && e.httpStatus === 404) alert('Reset is disabled on this deployment.');
+      fail(e);
+      showOutcome();
     } finally {
       setBusy(false);
     }
   };
 
-  const stale = state?.findings.filter((f) => f.approvals.at(-1)?.status === 'stale') ?? [];
+  const stale = state?.findings.filter((f) => needsReview(f.approvals)) ?? [];
+  const lostCorrections = state?.staleCorrections ?? [];
+  const commandNotice = notice && <CommandNotice notice={notice} names={names} onClose={clearNotice} />;
 
   return (
     <DashboardContent maxWidth="xl">
-      <Card sx={{ mb: 3 }}>
-        <CardHeader
-          title={<Typography sx={titleSx}>Evidence engine: late files and defensible decisions</Typography>}
-          subheader="Track 1 · every finding is versioned, traced to source rows, and approved per version"
-          sx={{
-            flexWrap: { xs: 'wrap', sm: 'nowrap' },
-            '& .MuiCardHeader-action': { m: 0, mt: { xs: 2, sm: 0 }, alignSelf: { xs: 'flex-start', sm: 'center' } },
-          }}
-          action={
-            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems="flex-start" justifyContent="space-between" sx={{ mb: 3 }}>
+        <Box sx={{ maxWidth: 720 }}>
+          <Typography variant="h4" component="h1">
+            Is this decision still safe?
+          </Typography>
+          <Typography variant="body1" color="text.secondary" sx={{ mt: 1 }}>
+            Buyers approve numbers, then a late supplier file changes them. This screen shows which approvals no longer
+            hold, and the exact rows behind every result.
+          </Typography>
+          <Typography variant="caption" component="p" color="text.secondary" sx={{ mt: 1 }}>
+            Demo limits: synthetic data, files are delivered by button, everything is kept in memory until the server
+            restarts, and reviewer names are not checked.
+            {state && ` State ${shortId(state.stateHash)}, ${state.recordCount} rows.`}
+          </Typography>
+        </Box>
+        <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap sx={{ flexShrink: 0 }}>
+          <Tooltip title="Rebuilds everything from the recorded steps, once and twice, and compares the results">
+            <span>
               <Button
                 variant="outlined"
                 startIcon={<Iconify icon="solar:shield-check-bold" />}
@@ -125,96 +164,74 @@ export function EvidenzView() {
               >
                 Prove replay
               </Button>
-              <Button color="inherit" startIcon={<Iconify icon="solar:restart-bold" />} disabled={busy} onClick={reset}>
-                Reset demo
-              </Button>
-            </Stack>
-          }
-        />
-        <Box sx={ruleSx} />
-        <Stack direction="row" spacing={1} sx={{ px: 3, pb: 2 }} flexWrap="wrap" useFlexGap>
-          <Label color="info">Synthetic data</Label>
-          <Label color="warning">Simulated event queue (local, polled every 5 s)</Label>
-          <Label color="warning">In-memory state: resets on server restart</Label>
-          <Label>Reviewer identity not authenticated</Label>
-          {state && (
-            <Label variant="outlined" sx={{ fontFamily: 'monospace', textTransform: 'none' }}>
-              state {shortId(state.stateHash)} · {state.recordCount} records
-            </Label>
+            </span>
+          </Tooltip>
+          {state?.resettable && (
+            <Button color="inherit" startIcon={<Iconify icon="solar:restart-bold" />} disabled={busy} onClick={reset}>
+              Reset demo
+            </Button>
           )}
         </Stack>
-        {(loading || busy) && <LinearProgress />}
-      </Card>
+      </Stack>
+      <Box sx={{ height: 4, mb: 1 }}>{(loading || busy) && <LinearProgress />}</Box>
 
-      {stale.length > 0 && (
-        <Alert severity="error" sx={{ mb: 3 }} icon={<Iconify icon="solar:danger-triangle-bold" />}>
-          <Typography variant="subtitle2">
-            {stale.length} approval{stale.length > 1 ? 's are' : ' is'} no longer safe to rely on
-          </Typography>
-          {stale.map((f) => (
-            <Typography key={f.key} variant="body2">
-              {f.key}: approved version was superseded. Now “{f.headline}”.{' '}
-              <Button size="small" onClick={() => open(f.key)}>
-                Review evidence
-              </Button>
+      <Stack ref={outcome} tabIndex={-1} role="status" spacing={2} sx={{ mb: 3, outline: 'none', '&:empty': { mb: 0 } }}>
+        {!openKey && commandNotice}
+        {stale.length > 0 && (
+          <Alert severity="error" icon={<Iconify icon="solar:danger-triangle-bold" />}>
+            <Typography variant="subtitle2">
+              {stale.length === 1 ? '1 approval is' : `${stale.length} approvals are`} no longer safe to rely on
             </Typography>
-          ))}
-        </Alert>
-      )}
+            {stale.map((f) => (
+              <Typography key={f.key} variant="body2">
+                {findingTitle(f)}: the approved result was replaced. It is now “{headlineText(f)}”.{' '}
+                <Button size="small" color="inherit" variant="outlined" onClick={() => open(f.key)}>
+                  Review evidence
+                </Button>
+              </Typography>
+            ))}
+          </Alert>
+        )}
+        {lostCorrections.length > 0 && (
+          <Alert severity="warning">
+            <Typography variant="subtitle2">
+              {lostCorrections.length === 1 ? '1 correction is' : `${lostCorrections.length} corrections are`} no longer used
+            </Typography>
+            {lostCorrections.map((c) => (
+              <Typography key={c.correctionId} variant="body2">
+                {c.detail}
+              </Typography>
+            ))}
+            <Typography variant="body2">A later file replaced the row. Check whether it still needs correcting.</Typography>
+          </Alert>
+        )}
+        {replayResult && (
+          <Alert severity={replayResult.identical ? 'success' : 'error'} onClose={() => setReplayResult(null)}>
+            <Typography variant="subtitle2">
+              {replayResult.identical
+                ? `Replay is safe: rebuilding from all ${replayResult.commands} recorded steps, once and twice, gives the same result`
+                : 'Replay gave a different result. This is a defect.'}
+            </Typography>
+            <Typography variant="caption" sx={{ fontFamily: 'monospace' }} component="div">
+              now {shortId(replayResult.liveStateHash)} · rebuilt once {shortId(replayResult.replayedStateHash)} · rebuilt
+              twice {shortId(replayResult.replayedTwiceStateHash)}
+            </Typography>
+          </Alert>
+        )}
+      </Stack>
 
-      {notice && (
-        <Alert
-          sx={{ mb: 3 }}
-          onClose={clearNotice}
-          severity={
-            notice.kind === 'error'
-              ? 'error'
-              : notice.result.status === 'ok'
-                ? 'success'
-                : notice.result.status === 'duplicate'
-                  ? 'info'
-                  : 'warning'
-          }
-        >
-          {notice.kind === 'error' ? (
-            <>
-              <Typography variant="subtitle2">{notice.message}</Typography>
-              {notice.issues.map((i) => (
-                <Typography key={i} variant="caption" component="div">
-                  {i}
-                </Typography>
-              ))}
-            </>
-          ) : (
-            <NoticeText result={notice.result} />
-          )}
-        </Alert>
-      )}
-
-      {replayResult && (
-        <Alert severity={replayResult.identical && replayResult.findingVersionsIdentical ? 'success' : 'error'} sx={{ mb: 3 }} onClose={() => setReplayResult(null)}>
-          <Typography variant="subtitle2">
-            {replayResult.identical && replayResult.findingVersionsIdentical
-              ? `Replay safe: rebuilding all ${replayResult.commands} commands once and twice gives the identical state`
-              : 'Replay produced a different state. This is a defect.'}
-          </Typography>
-          <Typography variant="caption" sx={{ fontFamily: 'monospace' }} component="div">
-            live {shortId(replayResult.liveStateHash)} · replayed {shortId(replayResult.replayedStateHash)} · replayed twice{' '}
-            {shortId(replayResult.replayedTwiceStateHash)}
-          </Typography>
-        </Alert>
-      )}
+      {state && <NextSteps state={state} disabled={busy} onOpen={open} onDeliver={deliver} />}
 
       <Grid container spacing={3}>
         <Grid size={{ xs: 12, lg: 4 }}>
           <Card sx={{ height: 1 }}>
             <CardHeader
-              title={<Typography sx={titleSx}>Incoming source files</Typography>}
-              subheader="Late deliveries waiting in the local queue"
+              title={<Typography component="h2" sx={titleSx}>Incoming source files</Typography>}
+              subheader="Late files waiting to be delivered"
             />
             <Box sx={ruleSx} />
             <Box sx={{ px: 3, pb: 3 }}>
-              {state && <EventQueue lineage={state.lineage} disabled={busy} onDeliver={deliver} />}
+              {state && <EventQueue lineage={state.lineage} names={names} disabled={busy} onDeliver={deliver} />}
             </Box>
           </Card>
         </Grid>
@@ -222,8 +239,8 @@ export function EvidenzView() {
         <Grid size={{ xs: 12, lg: 8 }}>
           <Card sx={{ height: 1 }}>
             <CardHeader
-              title={<Typography sx={titleSx}>Findings</Typography>}
-              subheader="Recomputed by code from canonical records. The model never computes totals."
+              title={<Typography component="h2" sx={titleSx}>Findings</Typography>}
+              subheader="Open one to see the rows behind it"
             />
             <Box sx={ruleSx} />
             {state && <FindingsTable findings={state.findings} justChanged={justChanged} onOpen={open} />}
@@ -232,7 +249,7 @@ export function EvidenzView() {
 
         <Grid size={12}>
           <Card>
-            <CardHeader title={<Typography sx={titleSx}>Audit trail</Typography>} subheader="Every command, including refusals" />
+            <CardHeader title={<Typography component="h2" sx={titleSx}>Audit trail</Typography>} subheader="Every step, newest first, including refusals" />
             <Box sx={ruleSx} />
             <Stack spacing={1} sx={{ px: 3, pb: 3, maxHeight: 320, overflow: 'auto' }}>
               {[...(state?.audit ?? [])].reverse().map((a) => (
@@ -248,8 +265,8 @@ export function EvidenzView() {
                     {a.subject}
                   </Typography>
                   <Typography variant="body2" color="text.secondary">
-                    {a.detail}
-                    {a.changedFindings.length > 0 && ` → ${a.changedFindings.length} finding(s) re-versioned`}
+                    {plain(a.detail, names)}
+                    {a.changedFindings.length > 0 && ` → ${a.changedFindings.length} finding${a.changedFindings.length === 1 ? '' : 's'} changed`}
                   </Typography>
                 </Stack>
               ))}
@@ -270,49 +287,30 @@ export function EvidenzView() {
         }}
         onApprove={setApproving}
         onCorrect={setCorrecting}
+        names={names}
+        notice={commandNotice}
       />
 
-      <ApproveDialog
-        detail={approving}
-        reviewer={reviewer}
-        onReviewer={setReviewer}
-        onClose={() => setApproving(null)}
-        onSubmit={(body) => {
-          setApproving(null);
-          command(() => evidenceApi.approve(body));
-        }}
-      />
-
-      <CorrectDialog
-        record={correcting}
-        reviewer={reviewer}
-        onReviewer={setReviewer}
-        onClose={() => setCorrecting(null)}
-        onSubmit={(body) => {
-          setCorrecting(null);
-          command(() => evidenceApi.correct(body));
-        }}
-      />
-    </DashboardContent>
-  );
-}
-
-function NoticeText({ result }: { result: AuditDto }) {
-  const lead =
-    result.status === 'ok'
-      ? `${result.command} ${result.subject}: done`
-      : result.status === 'duplicate'
-        ? `${result.command} ${result.subject}: already applied — nothing changed (no double count)`
-        : `${result.command} ${result.subject}: refused (${result.status})`;
-  return (
-    <>
-      <Typography variant="subtitle2">{lead}</Typography>
-      <Typography variant="body2">{result.detail}</Typography>
-      {result.changedFindings.length > 0 && (
-        <Typography variant="caption" component="div">
-          New versions: {result.changedFindings.join(', ')}
-        </Typography>
+      {approving && (
+        <ApproveDialog
+          detail={approving}
+          reviewer={reviewer}
+          onReviewer={setReviewer}
+          onClose={() => setApproving(null)}
+          onSubmit={(body) => decide(() => evidenceApi.approve(body))}
+        />
       )}
-    </>
+
+      {correcting && (
+        <CorrectDialog
+          record={correcting}
+          suppliers={state?.suppliers ?? []}
+          reviewer={reviewer}
+          onReviewer={setReviewer}
+          onClose={() => setCorrecting(null)}
+          onSubmit={(body) => decide(() => evidenceApi.correct(body))}
+        />
+      )}
+    </DashboardContent>
   );
 }

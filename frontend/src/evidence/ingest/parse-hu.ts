@@ -4,7 +4,7 @@ import type { Outcome, CanonicalRecord } from '../domain/types';
 
 import { sealRecord } from './record';
 import { parseCents, localToEURCents } from '../domain/money';
-import { isBlank, recordId, malformed, checkHeaders } from './common';
+import { isBlank, recordId, malformed, checkWidth, checkHeaders } from './common';
 
 /**
  * HU-v2 (UPD-HU-002, add_supplier): one supplier's delivery priced in HUF per unit.
@@ -54,6 +54,8 @@ export function parseHu(matrix: string[][], ctx: HuContext): Outcome<ParsedSheet
     const cells = body[i];
     const row = i + 2;
     if (isBlank(cells)) continue;
+    const short = checkWidth(cells, COL, `${ctx.file} row ${row}`);
+    if (short) return short;
     const at = { file: ctx.file, row, columns: Object.values(COL) };
 
     const brand = cells[COL.brand].trim();

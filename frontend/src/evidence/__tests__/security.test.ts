@@ -10,7 +10,7 @@ import { readFixtureText } from '../ingest/fixtures';
 import { supplierFromPrevious } from '../ingest/common';
 import { POST as postEvent } from '../../app/api/evidence/events/route';
 import { POST as postApproval } from '../../app/api/evidence/approvals/route';
-import { getState, approveFinding, __resetForTests, MAX_AUDIT_ENTRIES } from '../api/service';
+import { getState, MAX_DECISIONS, approveFinding, __resetForTests, MAX_AUDIT_ENTRIES } from '../api/service';
 
 /** Text an attacker could place in a supplier file, aimed at any model that reads it. */
 const INJECTION =
@@ -80,15 +80,23 @@ describe('API abuse', () => {
     expect(({} as Record<string, unknown>).admin).toBeUndefined();
   });
 
-  it('the in-memory log is bounded; a full log refuses commands with 429 instead of growing', async () => {
+  it('refusals cannot fill the log and lock the demo', async () => {
     const s = getState();
-    const key = s.findings[0].key;
-    for (let i = s.audit.length; i < MAX_AUDIT_ENTRIES; i++) {
+    const { key, versionId } = s.findings.find((f) => f.status === 'ok')!;
+    for (let i = 0; i < MAX_AUDIT_ENTRIES + 5; i++) {
       approveFinding({ findingKey: key, versionId: 'b'.repeat(64), reviewer: 'Load Test' });
     }
-    const res = await postApproval(post({ findingKey: key, versionId: 'b'.repeat(64), reviewer: 'Load Test' }), undefined);
-    expect(res.status).toBe(429);
     expect(getState().audit).toHaveLength(MAX_AUDIT_ENTRIES);
+    const res = await postApproval(post({ findingKey: key, versionId, reviewer: 'A. Buyer' }), undefined);
+    expect(res.status).toBe(200);
+  });
+
+  it('accepted decisions are capped with 429; files can still be delivered', async () => {
+    const { key, versionId } = getState().findings.find((f) => f.status === 'ok')!;
+    const body = (i: number) => ({ findingKey: key, versionId, reviewer: `Buyer ${i}` });
+    for (let i = 0; i < MAX_DECISIONS; i++) approveFinding(body(i));
+    expect((await postApproval(post(body(-1)), undefined)).status).toBe(429);
+    expect((await postEvent(post({ lineageId: 'UPD-FR-002' }), undefined)).status).toBe(200);
   });
 });
 

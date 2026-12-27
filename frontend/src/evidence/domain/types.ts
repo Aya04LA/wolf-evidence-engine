@@ -73,6 +73,8 @@ export type RejectReason =
   | 'market_mismatch'
   | 'unknown_lineage'
   | 'malformed_input'
+  | 'incomplete_delivery'
+  | 'out_of_order'
   | 'stale_version'
   | 'not_approvable'
   | 'invalid_correction';
@@ -97,6 +99,9 @@ export interface IngestCheck {
   evidence: SourceRef[];
 }
 
+/** What a baseline event names as its previous version: the market holds nothing yet. */
+export const NO_VERSION = '(none)';
+
 export interface LineageEntry {
   id: string;
   market: string;
@@ -105,6 +110,8 @@ export interface LineageEntry {
   incoming: string;
   effectiveDate: string;
   scopeSupplierId: string | null;
+  /** Rows the sender announced. A file that carries a different number is refused. */
+  incomingRows?: number;
 }
 
 export interface SourceEvent {

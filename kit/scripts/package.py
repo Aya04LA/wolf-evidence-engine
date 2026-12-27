@@ -14,7 +14,7 @@ DOWNLOADS.mkdir(parents=True, exist_ok=True)
 docs = {'setup':'README.md','brief':'CHALLENGE.md','dataset':'DATASET.md','components':'COMPONENTS.md','validation':'VALIDATION.md','briefing':'BRIEFING.md'}
 resources = {}
 for slug, name in docs.items():
-    p = ROOT/name
+    p = ROOT/'kit/docs'/name
     if not p.exists():
         continue
     markdown = p.read_text()
@@ -37,7 +37,7 @@ def allowed(p):
 archives = []
 for name, files in [
     ('wolf-starter.zip',[p for p in ROOT.rglob('*') if p.is_file() and allowed(p)]),
-    ('wolf-dataset.zip',[p for p in (ROOT/'kit/dataset').rglob('*') if p.is_file()]+[ROOT/'DATASET.md']),
+    ('wolf-dataset.zip',[p for p in (ROOT/'kit/dataset').rglob('*') if p.is_file()]+[ROOT/'kit/docs/DATASET.md']),
 ]:
     dest=DOWNLOADS/name
     with zipfile.ZipFile(dest,'w',zipfile.ZIP_DEFLATED) as z:

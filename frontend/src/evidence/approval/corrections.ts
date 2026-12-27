@@ -1,9 +1,11 @@
 import type { ReferenceData } from '../ingest/fixtures';
 import type { Outcome, Correction, CorrectionField, CanonicalRecord } from '../domain/types';
 
+import { isReviewer } from './approve';
 import { contentId } from '../domain/hash';
 import { assertNever } from '../domain/types';
 import { sealRecord } from '../ingest/record';
+import { scaleHalfEven } from '../domain/money';
 
 export interface CorrectionInput {
   recordId: string;
@@ -15,6 +17,10 @@ export interface CorrectionInput {
   at: string;
 }
 
+/** Far above any real order line. They catch a slipped key and keep qty × price exact. */
+export const MAX_QTY = 1_000_000;
+export const MAX_UNIT_PRICE_CENTS = 10_000_000;
+
 /** Validates a buyer correction against the record version the buyer actually saw. */
 export function prepareCorrection(
   input: CorrectionInput,
@@ -25,7 +31,7 @@ export function prepareCorrection(
   const reason = input.reason.trim();
   const reviewer = input.reviewer.trim();
   if (reason.length < 5 || reason.length > 500) return refuse('a reason of 5–500 characters is required');
-  if (reviewer.length < 2 || reviewer.length > 80) return refuse('a reviewer name is required');
+  if (!isReviewer(reviewer)) return refuse('a reviewer name is required');
 
   const record = records.find((r) => r.id === input.recordId);
   if (!record) return refuse(`record ${input.recordId} is not in the current state`);
@@ -38,6 +44,7 @@ export function prepareCorrection(
   }
   const check = checkValue(record, input.field, input.to, ref);
   if (check) return refuse(check);
+  if (record[input.field] === input.to) return refuse(`${input.field} is already ${input.to}; nothing to correct`);
 
   const body = {
     recordId: record.id,
@@ -59,11 +66,13 @@ function checkValue(
 ): string | null {
   switch (field) {
     case 'unitPriceEURCents':
-      return Number.isSafeInteger(to) && (to as number) > 0 ? null : 'unit price must be a positive whole number of cents';
-    case 'qty':
-      return Number.isSafeInteger(to) && to !== 0 && Math.sign(to as number) === Math.sign(r.qty)
+      return Number.isSafeInteger(to) && (to as number) > 0 && (to as number) <= MAX_UNIT_PRICE_CENTS
         ? null
-        : 'quantity must be a non-zero whole number with the same sign (credit notes stay negative)';
+        : `unit price must be a whole number of cents from 1 to ${MAX_UNIT_PRICE_CENTS}`;
+    case 'qty':
+      return Number.isSafeInteger(to) && to !== 0 && Math.sign(to as number) === Math.sign(r.qty) && Math.abs(to as number) <= MAX_QTY
+        ? null
+        : 'quantity must be a non-zero whole number with the same sign (credit notes stay negative), at most 1,000,000';
     case 'supplierId':
       return typeof to === 'string' && ref.suppliers.has(to) ? null : `unknown supplier ${String(to)}`;
     default:
@@ -75,7 +84,7 @@ export interface CorrectionResult {
   records: CanonicalRecord[];
   applied: string[];
   /** Corrections whose record was replaced or removed by a later source event. Shown, not applied. */
-  stale: { correctionId: string; detail: string }[];
+  stale: { correctionId: string; recordId: string; detail: string }[];
 }
 
 /**
@@ -99,6 +108,7 @@ export function applyCorrections(
     if (!current || current.contentId !== c.recordContentId) {
       stale.push({
         correctionId: c.id,
+        recordId: c.recordId,
         detail: current
           ? `${c.recordId} changed after it was reviewed (later source delivery); correction not applied`
           : `${c.recordId} no longer exists; correction not applied`,
@@ -112,16 +122,28 @@ export function applyCorrections(
   return { records: records.map((r) => byId.get(r.id)!), applied, stale };
 }
 
+/** Recomputes the line value in EUR, and the local-currency value in the same proportion. */
+function revalue(next: CanonicalRecord, before: CanonicalRecord): CanonicalRecord {
+  const valueEURCents = next.unitPriceEURCents * next.qty;
+  return {
+    ...next,
+    valueEURCents,
+    valueLocalCents:
+      next.currency === 'EUR' ? valueEURCents : scaleHalfEven(before.valueLocalCents, valueEURCents, before.valueEURCents),
+    origins: { ...next.origins, valueEURCents: 'buyer_correction', valueLocalCents: 'buyer_correction' },
+  };
+}
+
 function corrected(r: CanonicalRecord, c: Correction, ref: Pick<ReferenceData, 'suppliers'>): CanonicalRecord {
   const origins = { ...r.origins, [c.field]: 'buyer_correction' as const };
   switch (c.field) {
     case 'unitPriceEURCents': {
       const unit = c.to as number;
-      return sealRecord({ ...r, unitPriceEURCents: unit, valueEURCents: unit * r.qty, origins: { ...origins, valueEURCents: 'buyer_correction' } });
+      return sealRecord(revalue({ ...r, unitPriceEURCents: unit, origins }, r));
     }
     case 'qty': {
       const qty = c.to as number;
-      return sealRecord({ ...r, qty, valueEURCents: r.unitPriceEURCents * qty, origins: { ...origins, valueEURCents: 'buyer_correction' } });
+      return sealRecord(revalue({ ...r, qty, origins }, r));
     }
     case 'supplierId': {
       const s = ref.suppliers.get(c.to as string)!;

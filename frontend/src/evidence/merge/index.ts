@@ -16,6 +16,10 @@ const MERGES: Record<MergeMode, MergeFn> = {
 export function merge(previous: readonly CanonicalRecord[], event: SourceEvent): Outcome<CanonicalRecord[]> {
   const fn = MERGES[event.mode];
   if (!fn) return { status: 'rejected', reason: 'malformed_input', detail: `unknown mode ${String(event.mode)}` };
+  // An empty delivery would delete whatever it replaces. No mode has a use for one.
+  if (event.records.length === 0) {
+    return { status: 'rejected', reason: 'incomplete_delivery', detail: `${event.lineageId}: the file contains no rows` };
+  }
   return fn(previous, event);
 }
 

@@ -3,13 +3,14 @@ import type { ReferenceData } from '../ingest/fixtures';
 import type { ApprovalInput } from '../approval/approve';
 import type { FindingHistory } from '../provenance/graph';
 import type { CorrectionInput } from '../approval/corrections';
-import type { Correction, SourceEvent, FindingPolicy, ApprovalRecord, CanonicalRecord } from '../domain/types';
+import type { ContentId, Correction, SourceEvent, FindingPolicy, ApprovalRecord, CanonicalRecord } from '../domain/types';
 
+import { contentId } from '../domain/hash';
 import { approve } from '../approval/approve';
 import { assertNever } from '../domain/types';
 import { EMPTY, apply as applyEvent } from './event-log';
-import { advance, EMPTY_HISTORY } from '../provenance/graph';
 import { DEFAULT_POLICY, computeFindings } from '../findings/compute';
+import { advance, EMPTY_HISTORY, currentVersion } from '../provenance/graph';
 import { applyCorrections, prepareCorrection } from '../approval/corrections';
 
 /**
@@ -39,7 +40,7 @@ export interface Workspace {
   readonly approvals: readonly ApprovalRecord[];
   /** Source records with corrections applied: what findings are computed from. */
   readonly effective: readonly CanonicalRecord[];
-  readonly staleCorrections: readonly { correctionId: string; detail: string }[];
+  readonly staleCorrections: readonly { correctionId: string; recordId: string; detail: string }[];
   readonly history: FindingHistory;
   readonly audit: readonly AuditEntry[];
 }
@@ -59,6 +60,18 @@ export const EMPTY_WORKSPACE: Workspace = {
   history: EMPTY_HISTORY,
   audit: [],
 };
+
+/**
+ * Fingerprint of everything a buyer relies on: records with corrections applied, current finding
+ * versions, and approvals. The ledger's own hash covers source records only.
+ */
+export const workspaceHash = (ws: Workspace): ContentId =>
+  contentId({
+    records: ws.effective.map((r) => r.contentId).sort(),
+    versions: [...ws.history.keys()].sort().map((k) => currentVersion(ws.history, k)!.versionId),
+    corrections: ws.corrections.map((c) => c.id),
+    approvals: ws.approvals.map((a) => a.id),
+  });
 
 export function dispatch(ws: Workspace, cmd: Command, ctx: WorkspaceContext): Workspace {
   const seq = ws.audit.length + 1;
@@ -92,19 +105,32 @@ export function dispatch(ws: Workspace, cmd: Command, ctx: WorkspaceContext): Wo
     }
 
     case 'correct': {
-      const prepared = prepareCorrection(cmd.input, ws.effective, ctx.ref);
-      if (prepared.status !== 'ok') {
-        // A replayed correction is already applied, so its record no longer has the reviewed content.
-        const dup = ws.corrections.some(
-          (c) => c.recordId === cmd.input.recordId && c.recordContentId === cmd.input.recordContentId &&
-            c.field === cmd.input.field && c.to === cmd.input.to && c.at === cmd.input.at
-        );
+      // Checked before validation: once a correction is undone, its record matches the reviewed
+      // content again, and a replay of it would otherwise be applied a second time.
+      const { input } = cmd;
+      const dup = ws.corrections.some(
+        (c) => c.recordId === input.recordId && c.recordContentId === input.recordContentId &&
+          c.field === input.field && c.to === input.to && c.at === input.at
+      );
+      if (dup) {
         return {
           ...ws,
           audit: log({
-            subject: cmd.input.recordId,
-            status: dup ? 'duplicate' : prepared.status,
-            detail: dup ? 'identical correction already applied; no change' : `${prepared.reason}: ${prepared.detail}`,
+            subject: input.recordId,
+            status: 'duplicate',
+            detail: 'identical correction already applied; no change',
+            changedFindings: [],
+          }),
+        };
+      }
+      const prepared = prepareCorrection(input, ws.effective, ctx.ref);
+      if (prepared.status !== 'ok') {
+        return {
+          ...ws,
+          audit: log({
+            subject: input.recordId,
+            status: prepared.status,
+            detail: `${prepared.reason}: ${prepared.detail}`,
             changedFindings: [],
           }),
         };

@@ -4,7 +4,7 @@ import type { Outcome, IngestCheck, CanonicalRecord } from '../domain/types';
 
 import { sealRecord } from './record';
 import { parseCents } from '../domain/money';
-import { isBlank, recordId, malformed, checkHeaders } from './common';
+import { isBlank, recordId, malformed, checkWidth, checkHeaders } from './common';
 
 /**
  * IT-v2 (UPD-IT-002, replace_market): two sheets (one per site) that together form the delivery.
@@ -58,6 +58,8 @@ export function parseIt(sheets: ItSheet[], ctx: ItContext): Outcome<ParsedSheet>
       const cells = body[i];
       const row = i + 3;
       if (isBlank(cells)) continue;
+      const short = checkWidth(cells, COL, `${sheet.file} row ${row}`);
+      if (short) return short;
       const at = { file: sheet.file, sheet: sheet.name, row, columns: Object.values(COL) };
 
       const order = cells[COL.order].trim();
@@ -94,8 +96,8 @@ export function parseIt(sheets: ItSheet[], ctx: ItContext): Outcome<ParsedSheet>
       const qty = Number(cells[COL.qty]);
       const net = parseCents(cells[COL.net]);
       const pa = parseCents(cells[COL.pa]);
-      if (!Number.isInteger(seq) || !Number.isInteger(qty) || qty <= 0 || net === null || pa === null) {
-        return malformed(`${sheet.file} row ${row}: unreadable order number, quantity or amounts`);
+      if (!Number.isInteger(seq) || !Number.isInteger(qty) || qty <= 0 || net === null || pa === null || pa <= 0) {
+        return malformed(`${sheet.file} row ${row}: unreadable or non-positive order number, quantity or amounts`);
       }
 
       const passed = pa * qty === net;

@@ -1,3 +1,4 @@
+import type { SupplierNames } from './plain';
 import type { LineageDto } from 'src/data/evidence';
 
 import { useState } from 'react';
@@ -12,28 +13,29 @@ import Typography from '@mui/material/Typography';
 import { Label } from 'src/components/label';
 import { Iconify } from 'src/components/iconify';
 
-// ----------------------------------------------------------------------
+import { TOUR_FILE } from './next-steps';
+import { refusal, MODE_TEXT } from './plain';
 
-const MODE_TEXT: Record<LineageDto['mode'], string> = {
-  replace_market: 'replaces the whole market',
-  add_supplier: 'adds a supplier',
-  replace_supplier_subset: "replaces one supplier's rows",
-};
+// ----------------------------------------------------------------------
 
 const WRONG_LABELS: LineageDto['mode'][] = ['replace_market', 'add_supplier', 'replace_supplier_subset'];
 
 type Props = {
   lineage: LineageDto[];
+  names: SupplierNames;
   disabled: boolean;
   onDeliver: (lineageId: string, asMode?: LineageDto['mode']) => void;
 };
 
-export function EventQueue({ lineage, disabled, onDeliver }: Props) {
+export function EventQueue({ lineage, names, disabled, onDeliver }: Props) {
   const [menu, setMenu] = useState<{ anchor: HTMLElement; item: LineageDto } | null>(null);
+
+  // The guided demo uses the French file, so it comes first.
+  const ordered = [...lineage].sort((a, b) => Number(b.id === TOUR_FILE) - Number(a.id === TOUR_FILE));
 
   return (
     <Stack spacing={1.5}>
-      {lineage.map((l) => (
+      {ordered.map((l) => (
         <Box
           key={l.id}
           sx={{ p: 1.5, borderRadius: 1.5, border: (t) => `1px solid ${t.vars.palette.divider}` }}
@@ -45,12 +47,12 @@ export function EventQueue({ lineage, disabled, onDeliver }: Props) {
             {l.status === 'refused' && <Label color="error">Refused</Label>}
           </Stack>
           <Typography variant="body2" color="text.secondary">
-            {l.incoming} {MODE_TEXT[l.mode]}
-            {l.scopeSupplierId ? ` (${l.scopeSupplierId})` : ''} · supersedes {l.previous}
+            {l.incoming}: {MODE_TEXT[l.mode]}
+            {l.scopeSupplierId ? ` (${names.get(l.scopeSupplierId) ?? l.scopeSupplierId})` : ''}. Follows {l.previous}.
           </Typography>
           {l.status === 'refused' && l.lastDetail && (
-            <Typography variant="caption" color="error.main" sx={{ display: 'block', mt: 0.5 }}>
-              {l.lastDetail}
+            <Typography variant="body2" color="error.main" sx={{ mt: 0.5 }}>
+              {refusal(l.lastDetail, names).title}. {refusal(l.lastDetail, names).detail}
             </Typography>
           )}
           <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
@@ -61,7 +63,7 @@ export function EventQueue({ lineage, disabled, onDeliver }: Props) {
               disabled={disabled}
               onClick={() => onDeliver(l.id)}
             >
-              {l.status === 'applied' ? 'Replay file' : 'Deliver file'}
+              {l.status === 'applied' ? 'Deliver again' : 'Deliver file'}
             </Button>
             <Button
               size="small"
@@ -70,7 +72,7 @@ export function EventQueue({ lineage, disabled, onDeliver }: Props) {
               disabled={disabled}
               onClick={(e) => setMenu({ anchor: e.currentTarget, item: l })}
             >
-              Mislabel
+              Wrong label…
             </Button>
           </Stack>
         </Box>
@@ -78,7 +80,7 @@ export function EventQueue({ lineage, disabled, onDeliver }: Props) {
 
       <Menu anchorEl={menu?.anchor} open={!!menu} onClose={() => setMenu(null)}>
         <MenuItem disabled sx={{ typography: 'caption' }}>
-          Adversarial test: deliver as…
+          Test the guard: deliver this file labelled as…
         </MenuItem>
         {menu &&
           WRONG_LABELS.filter((m) => m !== menu.item.mode).map((m) => (
@@ -89,7 +91,7 @@ export function EventQueue({ lineage, disabled, onDeliver }: Props) {
                 setMenu(null);
               }}
             >
-              {m}
+              {MODE_TEXT[m]}
             </MenuItem>
           ))}
       </Menu>

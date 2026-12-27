@@ -23,7 +23,8 @@ export const themeConfig: ThemeConfig = {
   /** **************************************
    * Base
    *************************************** */
-  defaultMode: 'light',
+  // The interface was drawn on dark green surfaces; labels are hard to read in the light scheme.
+  defaultMode: 'dark',
   modeStorageKey: 'theme-mode',
   direction: 'ltr',
   classesPrefix: 'minimal',

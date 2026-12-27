@@ -1,7 +1,8 @@
-import type { Outcome, ContentId, SourceEvent, CanonicalRecord } from '../domain/types';
+import type { Outcome, Refusal, ContentId, SourceEvent, CanonicalRecord } from '../domain/types';
 
 import { merge } from '../merge';
 import { contentId } from '../domain/hash';
+import { NO_VERSION } from '../domain/types';
 
 /**
  * Append-only event log and its projection. The canonical state is always
@@ -37,6 +38,8 @@ export interface LogEntry {
 export interface LedgerState {
   readonly records: readonly CanonicalRecord[];
   readonly applied: ReadonlySet<ContentId>;
+  /** Market → the source version it currently holds, e.g. FR → FR-v2. */
+  readonly versions: ReadonlyMap<string, string>;
   readonly log: readonly LogEntry[];
   readonly stateHash: ContentId;
 }
@@ -48,6 +51,7 @@ export const projectionHash = (records: readonly CanonicalRecord[]): ContentId =
 export const EMPTY: LedgerState = {
   records: [],
   applied: new Set(),
+  versions: new Map(),
   log: [],
   stateHash: projectionHash([]),
 };
@@ -63,6 +67,20 @@ export function diffRecords(
   const changed = [...next.keys()].filter((id) => prev.has(id) && prev.get(id) !== next.get(id)).sort();
   const unchanged = [...next.keys()].filter((id) => prev.get(id) === next.get(id)).length;
   return { added, removed, changed, unchanged };
+}
+
+/**
+ * A file says which version it supersedes. If the market holds another one, the file is late or
+ * early, and applying it would overwrite newer data with older data.
+ */
+function checkOrder(state: LedgerState, event: SourceEvent): Refusal | null {
+  const held = state.versions.get(event.market) ?? NO_VERSION;
+  if (held === event.previousVersion) return null;
+  return {
+    status: 'rejected',
+    reason: 'out_of_order',
+    detail: `${event.lineageId}: ${event.incomingVersion} supersedes ${event.previousVersion}, but ${event.market} is at ${held}`,
+  };
 }
 
 /** Pure: returns a new state; never mutates `state`. */
@@ -81,7 +99,7 @@ export function apply(state: LedgerState, event: SourceEvent): LedgerState {
   }
 
   const failedCheck = event.checks.find((c) => !c.passed);
-  const result: Outcome<CanonicalRecord[]> = failedCheck
+  const merged: Outcome<CanonicalRecord[]> = failedCheck
     ? {
         status: 'conflict',
         reason: 'reconciliation_failed',
@@ -89,6 +107,7 @@ export function apply(state: LedgerState, event: SourceEvent): LedgerState {
         evidence: failedCheck.evidence,
       }
     : merge(state.records, event);
+  const result = merged.status === 'ok' ? (checkOrder(state, event) ?? merged) : merged;
 
   if (result.status !== 'ok') {
     // A refused event changes nothing. It is logged, but not marked applied, so a corrected
@@ -115,6 +134,7 @@ export function apply(state: LedgerState, event: SourceEvent): LedgerState {
   return {
     records,
     applied: new Set([...state.applied, event.id]),
+    versions: new Map(state.versions).set(event.market, event.incomingVersion),
     log: [...state.log, entry],
     stateHash,
   };

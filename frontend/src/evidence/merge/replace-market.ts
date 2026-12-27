@@ -7,8 +7,8 @@ import { checkMarket, suppliersIn, checkUniqueIds } from './guards';
  *
  * Guard against the "country replacement mistaken for something else" failure: if the incoming
  * delivery silently drops a supplier the market had before, it looks like a partial delivery
- * labelled as a full one. That is rejected, and the buyer must confirm it explicitly by
- * re-issuing the event with the dropped suppliers listed. Not guessed.
+ * labelled as a full one. That is rejected. There is no override: a supplier that really left the
+ * market needs a new kind of event, which is not built.
  */
 export function replaceMarket(
   previous: readonly CanonicalRecord[],

@@ -69,7 +69,6 @@ describe('happy path over HTTP (the demo)', () => {
 
     const r = (await (await postReplay(post({}), undefined)).json()) as ReplayDto;
     expect(r.identical).toBe(true);
-    expect(r.findingVersionsIdentical).toBe(true);
   });
 
   it('finding detail: contributing rows carry source refs; diff against superseded version', async () => {

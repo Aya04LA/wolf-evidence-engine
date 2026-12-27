@@ -15,6 +15,12 @@ export const malformed = (detail: string): Refusal => ({
 /** A sheet row where every cell is blank. */
 export const isBlank = (cells: string[]): boolean => cells.every((c) => c.trim() === '');
 
+/** Refuses a row that ends before the last column the parser reads. */
+export function checkWidth(cells: string[], columns: Record<string, number>, where: string): Refusal | null {
+  const needed = Math.max(...Object.values(columns)) + 1;
+  return cells.length >= needed ? null : malformed(`${where}: ${cells.length} columns, expected at least ${needed}`);
+}
+
 /** Header labels checked by position. Trailing spaces in the source ("Date ") are tolerated. */
 export function checkHeaders(
   row: string[] | undefined,

@@ -5,7 +5,7 @@ import type { Outcome, IngestCheck, CanonicalRecord } from '../domain/types';
 import { sealRecord } from './record';
 import { excelSerialToIso } from './csv';
 import { parseCents, divRoundHalfEven } from '../domain/money';
-import { isBlank, recordId, malformed, checkHeaders, productByName } from './common';
+import { isBlank, recordId, malformed, checkWidth, checkHeaders, productByName } from './common';
 
 /**
  * XK-v2 (UPD-XK-002, replace_market): a report layout, not a table.
@@ -51,6 +51,8 @@ export function parseXk(matrix: string[][], ctx: XkContext): Outcome<ParsedSheet
     const cells = matrix[i];
     const row = i + 1;
     if (isBlank(cells)) continue;
+    const short = checkWidth(cells, COL, `${ctx.file} row ${row}`);
+    if (short) return short;
     const at = { file: ctx.file, row, columns: Object.values(COL) };
 
     if (cells[COL.group].trim() !== '') {
@@ -85,8 +87,8 @@ export function parseXk(matrix: string[][], ctx: XkContext): Outcome<ParsedSheet
     const vat = parseCents(cells[COL.vat]);
     const net = parseCents(cells[COL.net]);
     const date = excelSerialToIso(Number(cells[COL.date]));
-    if (!Number.isInteger(seq) || !Number.isInteger(qty) || qty <= 0 || gross === null || vat === null || net === null || !date) {
-      return malformed(`row ${row}: unreadable sequence, quantity, amounts or date`);
+    if (!Number.isInteger(seq) || !Number.isInteger(qty) || qty <= 0 || gross === null || vat === null || net === null || net <= 0 || !date) {
+      return malformed(`row ${row}: unreadable or non-positive sequence, quantity, amounts or date`);
     }
 
     const expectedVat = divRoundHalfEven(net * group.vatScaled, 10_000);
